@@ -5,80 +5,34 @@ on:
 
 jobs:
   build-ipa:
-    runs-on: xcode-27
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Verify Xcode and SDKs
+      - name: Inspect repository layout and project files
         run: |
-          xcodebuild -version
-          xcodebuild -showsdks
+          ls -la
+          find . -maxdepth 3 -not -path '*/.*'
 
-      - name: Auto-detect project and build unsigned iOS archive
-        run: |
+          if [ -f "project.yml" ]; then
+            echo "Found project.yml — installing and running XcodeGen"
+            brew install xcodegen
+            xcodegen generate
+          fi
+
           WORKSPACE=$(find . -maxdepth 3 -name "*.xcworkspace" ! -path "*.xcodeproj/*" | head -n 1)
           PROJECT=$(find . -maxdepth 3 -name "*.xcodeproj" | head -n 1)
 
           if [ -n "$WORKSPACE" ]; then
-            TARGET_FLAG="-workspace"
-            TARGET_PATH="$WORKSPACE"
+            echo "WORKSPACE=$WORKSPACE" >> "$GITHUB_ENV"
+            xcodebuild -list -workspace "$WORKSPACE"
           elif [ -n "$PROJECT" ]; then
-            TARGET_FLAG="-project"
-            TARGET_PATH="$PROJECT"
+            echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
+            xcodebuild -list -project "$PROJECT"
           else
-            echo "No .xcworkspace or .xcodeproj found in repository."
+            echo "No .xcworkspace or .xcodeproj found after checking project.yml."
             exit 1
           fi
-
-          echo "Detected: $TARGET_FLAG $TARGET_PATH"
-          xcodebuild -list $TARGET_FLAG "$TARGET_PATH"
-
-          # Prefer a scheme named Stickerize or Sticker, otherwise pick the first listed scheme
-          SCHEME=$(xcodebuild -list -json $TARGET_FLAG "$TARGET_PATH" | python3 -c '
-          import json, sys
-          data = json.load(sys.stdin)
-          schemes = (data.get("workspace") or data.get("project") or {}).get("schemes", [])
-          preferred = [s for s in schemes if "sticker" in s.lower() and "extension" not in s.lower()]
-          print(preferred[0] if preferred else (schemes[0] if schemes else ""))
-          ')
-
-          if [ -z "$SCHEME" ]; then
-            echo "Could not auto-detect a build scheme."
-            exit 1
-          fi
-
-          echo "Building scheme: $SCHEME"
-          xcodebuild archive \
-            $TARGET_FLAG "$TARGET_PATH" \
-            -scheme "$SCHEME" \
-            -sdk iphoneos \
-            -configuration Release \
-            -archivePath build/Stickerize.xcarchive \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
-
-      - name: Package IPA and inspect extensions
-        run: |
-          mkdir -p dist/Payload
-          cp -R build/Stickerize.xcarchive/Products/Applications/*.app dist/Payload/
-
-          APP_DIR=$(find dist/Payload -maxdepth 1 -name "*.app" | head -n 1)
-          echo "Main app: $APP_DIR"
-          echo "Embedded extensions:"
-          find "$APP_DIR/PlugIns" -name "*.appex" -maxdepth 2 || true
-
-          (cd dist && zip -qry ../Stickerize.ipa Payload)
-          shasum -a 256 Stickerize.ipa > Stickerize.ipa.sha256
-          cat Stickerize.ipa.sha256
-
-      - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Stickerize-ipa
-          path: |
-            Stickerize.ipa
-            Stickerize.ipa.sha256
